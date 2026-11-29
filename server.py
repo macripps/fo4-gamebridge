@@ -204,8 +204,18 @@ def game_actor(form_id: str) -> str:
     """One actor, live: life state, disabled, talking to the player, the AI package it is running (with the
     package's target), the furniture it is using or heading to (sitting = using a chair or sit marker), and the items
     it has equipped. form_id is the load-order FormID of the actor reference (not its base NPC). An actor whose 3D
-    isn't loaded may show a stale position, and far-away actors have no furniture data."""
+    isn't loaded may show a stale position, and far-away actors have no furniture data. Ends with the actor's
+    factions and ranks (base NPC plus runtime changes; "removed" = taken out at runtime)."""
     return _call("actor", form_id)
+
+
+@mcp.tool()
+def game_faction(faction: str, include_dead: bool = False) -> str:
+    """Every actor in memory in a faction (rank 0 or above), nearest the player first: FormID, base, rank, cell,
+    distance and the workshop it is linked to. Persistent actors (settlers, named NPCs) are always in memory, so this
+    covers every settlement, not just loaded cells. faction is the load-order FormID in hex (most factions drop their
+    editor ID at runtime), e.g. SS2's class factions: SS2.esm:0A6238 Civilian is "110A6238" when SS2.esm is 11."""
+    return _call("faction", faction, "1" if include_dead else "0")
 
 
 @mcp.tool()

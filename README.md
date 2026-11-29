@@ -12,10 +12,10 @@ It was built to debug Workshop Framework and Sim Settlements 2 scripts while the
 | Part | What it does |
 |---|---|
 | `GameBridge.dll` (`src/`) | F4SE plugin. Listens on `127.0.0.1:47830` on its own thread, so `ping` answers even when Papyrus is jammed. Anything that touches game state runs on the main thread through F4SE's task queue. |
-| `server.py` | MCP server that talks to the plugin. Its tools: `game_status`, `game_console`, `game_script_vars`, `game_player`, `game_ref`, `game_ref_holds`, `game_ref_holds_near`, `game_ref_demote`, `game_ref_demote_near`, `game_ref_demote_all`, `game_promote_hook`, `game_actor`, `game_refs_near`, `game_scripted_refs`, `game_plots`, `game_place`, `game_place_batch`, `game_disable_batch`, `game_undo_batch`, `game_screenshot`, `game_perf`, `game_quest`, `game_quest_events`, `game_global`, `game_av`, `game_camera`, `game_camera_look`, `game_camera_fly`, `game_camera_orbit`, `game_camera_path`, `game_crosshair`, `game_move`, `game_wait_for_load`, `wsfw_runners`, `papyrus_stacks`, `read_log`, `latest_screenshots`. |
+| `server.py` | MCP server that talks to the plugin. Its tools: `game_status`, `game_console`, `game_script_vars`, `game_player`, `game_ref`, `game_ref_holds`, `game_ref_holds_near`, `game_ref_demote`, `game_ref_demote_near`, `game_ref_demote_all`, `game_promote_hook`, `game_actor`, `game_faction`, `game_refs_near`, `game_scripted_refs`, `game_plots`, `game_place`, `game_place_batch`, `game_disable_batch`, `game_undo_batch`, `game_screenshot`, `game_perf`, `game_quest`, `game_quest_events`, `game_global`, `game_av`, `game_camera`, `game_camera_look`, `game_camera_fly`, `game_camera_orbit`, `game_camera_path`, `game_crosshair`, `game_move`, `game_wait_for_load`, `wsfw_runners`, `papyrus_stacks`, `read_log`, `latest_screenshots`. |
 
 The protocol is one line each way: `id<TAB>op[<TAB>arg...]` in, `{"id":"...","ok":true,"result":"..."}` out. The
-operations are `ping`, `console <command>`, `vars <formid hex> <script>`, `player`, `ref <formid hex>`, `actor <formid hex>`,
+operations are `ping`, `console <command>`, `vars <formid hex> <script>`, `player`, `ref <formid hex>`, `actor <formid hex>`, `faction <formid|edid> <dead 0|1>`,
 `near <radius> [<base form type> [<x> <y> <z>]]`, `perf [<seconds>]`, `place <formid hex> [<distance>]`,
 `screenshot`, `quest <formid hex or editor ID>`, `questlog [<count>]`, `global <formid hex or editor ID>`,
 `camera <subcommand> [<arg>...]` (`status`, `free`, `release`, `stop`, `look`, `fly`, `orbit`, `path`; a point is
@@ -30,8 +30,12 @@ operations are `ping`, `console <command>`, `vars <formid hex> <script>`, `playe
   position can be its editor position rather than where it is.
 - `game_actor`: one actor's life state, whether it's talking to the player, the AI package it's running and that
   package's target, the furniture it's using or heading to (a sitting NPC is using a chair or sit marker), and its
-  equipped items. It reads data members only: calling some engine functions by vtable slot or address crashed
-  runtime 1.11.240.
+  equipped items, then its factions with ranks (the base NPC's list with the reference's runtime changes on top;
+  "removed" = taken out by a script). It reads data members only: calling some engine functions by vtable slot or
+  address crashed runtime 1.11.240.
+- `game_faction`: every actor in memory in a faction, nearest first, with rank, cell and the workshop it's linked
+  to. Persistent actors are always in memory, so this covers the whole save, not just loaded cells. Most factions
+  drop their editor ID at runtime: pass the load-order FormID.
 - `game_ref_holds`: what keeps a reference alive. A deleted reference is only freed once nothing persists it, and a
   save doesn't say what does. It reports the form flags (deleted, persistent, disabled) and engine refcount, the
   Papyrus persist count on the reference's handle, each script bound to it with the script object's refcount, the

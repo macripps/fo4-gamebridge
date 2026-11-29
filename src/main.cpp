@@ -791,6 +791,42 @@ namespace Bridge
         }
     }
 
+    // An actor's factions with ranks: the base NPC's list, then the reference's runtime changes (AddToFaction,
+    // RemoveFromFaction, SetFactionRank: ExtraFactionChanges) on top. A rank below 0 means not a member; with
+    // a_includeRemoved those stay in the list (shown as "removed"). Data members only, no engine calls.
+    std::vector<std::pair<RE::TESFaction*, std::int8_t>> ActorFactions(RE::Actor* a_actor, bool a_includeRemoved)
+    {
+        std::vector<std::pair<RE::TESFaction*, std::int8_t>> out;
+        const auto set = [&](RE::TESFaction* a_faction, std::int8_t a_rank) {
+            if (!a_faction) {
+                return;
+            }
+            const auto it = std::ranges::find(out, a_faction, &std::pair<RE::TESFaction*, std::int8_t>::first);
+            if (it != out.end()) {
+                it->second = a_rank;
+            } else {
+                out.emplace_back(a_faction, a_rank);
+            }
+        };
+        const auto base = a_actor->GetObjectReference();
+        if (const auto npc = base ? base->As<RE::TESNPC>() : nullptr) {
+            for (const auto& entry : npc->factions) {
+                set(entry.faction, entry.rank);
+            }
+        }
+        if (a_actor->extraList) {
+            if (const auto changes = a_actor->extraList->GetByType<RE::ExtraFactionChanges>()) {
+                for (const auto& entry : changes->factionChanges) {
+                    set(entry.faction, entry.rank);
+                }
+            }
+        }
+        if (!a_includeRemoved) {
+            std::erase_if(out, [](const auto& a_entry) { return a_entry.second < 0; });
+        }
+        return out;
+    }
+
     // One actor's AI and appearance: life state, talking to the player, the furniture it is using, the AI package it
     // is running (and that package's target), and the items it has equipped. Replaces screenshots and guessing.
     // Reads data members only. The first version also called virtual functions (IsInCombat, IsTalking,
@@ -847,6 +883,12 @@ namespace Bridge
             }
         }
         out += worn.empty() ? "equipped: nothing\n" : "equipped:\n" + worn;
+
+        const auto factions = ActorFactions(actor, true);
+        out += factions.empty() ? "factions: none\n" : "factions:\n";
+        for (const auto& [faction, rank] : factions) {
+            out += rank < 0 ? std::format("  {} removed\n", Name(faction)) : std::format("  {} rank {}\n", Name(faction), rank);
+        }
         return { true, out };
     }
 
@@ -1262,6 +1304,66 @@ namespace Bridge
 
         const auto events = QuestLogLines(quest->GetFormID(), 50);
         out += events.empty() ? "stage events this session: none\n" : "stage events this session:\n" + events;
+        return { true, out };
+    }
+
+    // Every actor in memory that is a member of a faction (rank 0 or above), nearest the player first. Persistent
+    // actors (settlers, named NPCs) are always in memory, so this reaches other settlements too. Each row names the
+    // workshop the actor is linked to (WorkshopItemKeyword), if any. Collects under the form map's
+    // read lock, reading data members only.
+    Reply FactionMembers(const std::string& a_faction, bool a_includeDead)
+    {
+        const auto form = FindForm(a_faction);
+        const auto faction = form ? form->As<RE::TESFaction>() : nullptr;
+        if (!faction) {
+            return { false, "no faction " + a_faction + " (use the load-order FormID; most factions drop their editor ID)" };
+        }
+        const auto player = RE::PlayerCharacter::GetSingleton();
+        const auto origin = player ? player->GetPosition() : RE::NiPoint3{};
+        const auto workshopKeyword = RE::TESForm::GetFormByID<RE::BGSKeyword>(0x00054BA6);  // WorkshopItemKeyword
+
+        std::vector<std::pair<float, std::string>> rows;
+        {
+            const auto& [map, lock] = RE::TESForm::GetAllForms();
+            RE::BSAutoReadLock guard{ lock };
+            if (!map) {
+                return { false, "no form map" };
+            }
+            for (const auto& [id, f] : *map) {
+                const auto actor = f ? f->As<RE::Actor>() : nullptr;
+                if (!actor || actor == player || actor->GetDelete()) {
+                    continue;
+                }
+                const auto life = static_cast<std::uint32_t>(actor->lifeState);
+                if (!a_includeDead && life == 2) {
+                    continue;
+                }
+                const auto factions = ActorFactions(actor, false);
+                const auto it = std::ranges::find(factions, faction, &std::pair<RE::TESFaction*, std::int8_t>::first);
+                if (it == factions.end()) {
+                    continue;
+                }
+                std::string workshop;
+                if (workshopKeyword && actor->extraList) {
+                    if (const auto links = actor->extraList->GetByType<RE::ExtraLinkedRef>()) {
+                        for (const auto& link : links->linkedRefs) {
+                            if (link.keyword == workshopKeyword && link.REFR) {
+                                workshop = std::format(" workshop {:08X}", link.REFR->GetFormID());
+                            }
+                        }
+                    }
+                }
+                const auto distance = origin.GetDistance(actor->GetPosition());
+                rows.emplace_back(distance, std::format("{:08X} base {} rank {} cell {} dist {:.0f}{}{}{}", actor->GetFormID(),
+                    Name(actor->GetObjectReference()), it->second, Name(actor->GetParentCell()), distance, workshop,
+                    actor->IsDisabled() ? " DISABLED" : "", life == 2 ? " DEAD" : ""));
+            }
+        }
+        std::ranges::sort(rows, {}, &std::pair<float, std::string>::first);
+        std::string out = std::format("{} actors in {}\n", rows.size(), Name(faction));
+        for (std::size_t i = 0; i < rows.size() && i < 1000; ++i) {
+            out += rows[i].second + "\n";
+        }
         return { true, out };
     }
 
@@ -2060,6 +2162,19 @@ namespace Bridge
             } catch (const std::exception& e) {
                 return Reply{ false, e.what() };
             }
+        }
+
+        // faction <formid|edid> [dead 0|1]
+        if (op == "faction" && a_parts.size() >= 3) {
+            const auto name = a_parts[2];
+            const bool dead = a_parts.size() >= 4 && a_parts[3] == "1";
+            return OnMainThread([name, dead]() {
+                try {
+                    return FactionMembers(name, dead);
+                } catch (const std::exception& e) {
+                    return Reply{ false, e.what() };
+                }
+            });
         }
 
         if (op == "screenshot") {
