@@ -210,6 +210,16 @@ def game_actor(form_id: str) -> str:
 
 
 @mcp.tool()
+def game_find_item(item: str) -> str:
+    """Every inventory in memory (containers, workbenches, actors, the player) holding an item, nearest the player
+    first: holder FormID and base, cell, distance, stack count, EQUIPPED, a custom name if it has one, and the stack's
+    object mods (legendary effects are mods, e.g. an explosive minigun lists its legendary mod). Persistent containers
+    and actors are always in memory, so this covers the whole save. item is a base FormID in hex (e.g. "000E27BC",
+    the minigun) or text matched against the item's name and custom names."""
+    return _call("finditem", item)
+
+
+@mcp.tool()
 def game_faction(faction: str, include_dead: bool = False) -> str:
     """Every actor in memory in a faction (rank 0 or above), nearest the player first: FormID, base, rank, cell,
     distance and the workshop it is linked to. Persistent actors (settlers, named NPCs) are always in memory, so this

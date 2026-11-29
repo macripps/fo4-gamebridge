@@ -1367,6 +1367,84 @@ namespace Bridge
         return { true, out };
     }
 
+    // Every inventory in memory (containers, actors, the player) holding an item that matches a_query: a base
+    // FormID (8 hex digits), or text found (case-insensitively) in the item's name or a custom display name. Each
+    // hit gives the holder, its cell and position, the stack count, whether it is equipped, and the stack's object
+    // mods (legendary effects are mods, so an "Explosive" minigun shows its legendary mod). Persistent containers and
+    // actors are always in memory, so this covers the save, not just loaded cells. Collects the references under the
+    // form map's read lock, then reads each inventory under its own read lock; data members only.
+    Reply FindItem(const std::string& a_query)
+    {
+        const bool  byID = a_query.size() == 8 && std::ranges::all_of(a_query, [](unsigned char c) { return std::isxdigit(c) != 0; });
+        const auto  wanted = byID ? RE::TESForm::GetFormByID(static_cast<RE::TESFormID>(std::stoul(a_query, nullptr, 16))) : nullptr;
+        if (byID && !wanted) {
+            return { false, "no form " + a_query };
+        }
+        const auto lower = [](std::string a_text) {
+            std::ranges::transform(a_text, a_text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return a_text;
+        };
+        const auto needle = lower(a_query);
+
+        std::vector<RE::TESObjectREFR*> holders;
+        {
+            const auto& [map, lock] = RE::TESForm::GetAllForms();
+            RE::BSAutoReadLock guard{ lock };
+            if (!map) {
+                return { false, "no form map" };
+            }
+            for (const auto& [id, form] : *map) {
+                const auto ref = form ? form->As<RE::TESObjectREFR>() : nullptr;
+                if (ref && ref->inventoryList && !ref->GetDelete()) {
+                    holders.push_back(ref);
+                }
+            }
+        }
+
+        const auto player = RE::PlayerCharacter::GetSingleton();
+        const auto origin = player ? player->GetPosition() : RE::NiPoint3{};
+        std::vector<std::pair<float, std::string>> rows;
+        for (const auto ref : holders) {
+            const auto inventory = ref->inventoryList;
+            RE::BSAutoReadLock guard{ inventory->rwLock };
+            for (const auto& item : inventory->data) {
+                if (!item.object) {
+                    continue;
+                }
+                const auto baseName = Name(item.object);
+                const bool baseMatch = byID ? item.object == wanted : lower(baseName).find(needle) != std::string::npos;
+                for (auto stack = item.stackData.get(); stack; stack = stack->nextStack.get()) {
+                    std::string custom;
+                    std::string mods;
+                    if (const auto extra = stack->extra.get()) {
+                        if (const auto text = extra->GetByType<RE::ExtraTextDisplayData>(); text && !text->displayName.empty()) {
+                            custom = text->displayName.c_str();
+                        }
+                        if (const auto instance = extra->GetByType<RE::BGSObjectInstanceExtra>(); instance && instance->values) {
+                            for (const auto& index : instance->GetIndexData()) {
+                                const auto mod = RE::TESForm::GetFormByID(index.objectID);
+                                mods += "\n      mod " + (mod ? Name(mod) : std::format("{:08X}", index.objectID));
+                            }
+                        }
+                    }
+                    if (!baseMatch && (byID || custom.empty() || lower(custom).find(needle) == std::string::npos)) {
+                        continue;
+                    }
+                    const auto distance = origin.GetDistance(ref->GetPosition());
+                    rows.emplace_back(distance, std::format("{} x{} in {:08X} (base {}) cell {} dist {:.0f}{}{}{}", baseName, stack->count,
+                        ref->GetFormID(), Name(ref->GetObjectReference()), Name(ref->GetParentCell()), distance,
+                        stack->IsEquipped() ? " EQUIPPED" : "", custom.empty() ? "" : " named \"" + custom + "\"", mods));
+                }
+            }
+        }
+        std::ranges::sort(rows, {}, &std::pair<float, std::string>::first);
+        std::string out = std::format("{} stacks matching \"{}\" in {} inventories searched\n", rows.size(), a_query, holders.size());
+        for (std::size_t i = 0; i < rows.size() && i < 300; ++i) {
+            out += rows[i].second + "\n";
+        }
+        return { true, out };
+    }
+
     Reply GlobalValue(const std::string& a_name)
     {
         const auto form = FindForm(a_name);
@@ -2162,6 +2240,18 @@ namespace Bridge
             } catch (const std::exception& e) {
                 return Reply{ false, e.what() };
             }
+        }
+
+        // finditem <base formid | text>
+        if (op == "finditem" && a_parts.size() >= 3) {
+            const auto query = a_parts[2];
+            return OnMainThread([query]() {
+                try {
+                    return FindItem(query);
+                } catch (const std::exception& e) {
+                    return Reply{ false, e.what() };
+                }
+            });
         }
 
         // faction <formid|edid> [dead 0|1]
