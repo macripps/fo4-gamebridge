@@ -1,6 +1,7 @@
--- Built from Dear-Modding-FO4/commonlibf4-template (GPL-3.0). CommonLibF4 is the lib/commonlibf4 submodule:
---   git clone --recurse-submodules https://github.com/macripps/fo4-gamebridge
-includes("lib/commonlibf4")
+-- Built from Dear-Modding-FO4/commonlibf4-template (GPL-3.0). CommonLibF4 is the lib/commonlibf4 submodule
+-- (git clone --recurse-submodules https://github.com/macripps/fo4-gamebridge), or wherever COMMONLIBF4_DIR points.
+-- If it's missing, xmake warns "includes(...) cannot find any files" and then fails on the commonlibf4.plugin rule.
+includes(os.getenv("COMMONLIBF4_DIR") or "lib/commonlibf4")
 
 local plugin_name = "GameBridge"
 local plugin_version = "1.0.0"
