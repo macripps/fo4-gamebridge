@@ -285,6 +285,25 @@ namespace Bridge
         return { true, std::format("cell {}\n{}", Name(player->GetParentCell()), Where(player)) };
     }
 
+    // The target of one ExtraLinkedRef entry. The engine stores a FormID instead of a pointer when the list is flagged
+    // transientRefs, or for its "transient" keywords (WorkshopStackedItemParentKeyword, the workshop acoustic space
+    // keyword): ExtraLinkedRef::GetLinkedRef at 1402a55b0. Reading such an entry as a pointer crashed the game
+    // (2026-12-03, a re-placed workshop item stacked on a foundation). A value with an empty upper half can't be a heap
+    // address either, so treat that as a FormID too.
+    RE::TESObjectREFR* LinkTarget(const RE::ExtraLinkedRef& a_links, const RE::ExtraLinkedRef::LinkedRef& a_link)
+    {
+        static const auto stackedParent = RE::TESForm::GetFormByID(0x001C5EDD);  // WorkshopStackedItemParentKEYWORD
+        const auto        raw = reinterpret_cast<std::uintptr_t>(a_link.REFR);
+        if (raw == 0) {
+            return nullptr;
+        }
+        if (a_links.transientRefs || (stackedParent && a_link.keyword == stackedParent) || (raw >> 32) == 0) {
+            const auto form = RE::TESForm::GetFormByID(static_cast<RE::TESFormID>(raw));
+            return form ? form->As<RE::TESObjectREFR>() : nullptr;
+        }
+        return a_link.REFR;
+    }
+
     // One reference: base, place, state and every linked ref (keyword -> target), including ones added by script.
     Reply RefInfo(const std::string& a_formID)
     {
@@ -302,8 +321,9 @@ namespace Bridge
         if (refr->extraList) {
             if (const auto links = refr->extraList->GetByType<RE::ExtraLinkedRef>()) {
                 for (const auto& link : links->linkedRefs) {
-                    out += std::format("link {} -> {}{}\n", Name(link.keyword), Name(link.REFR),
-                        link.REFR && link.REFR->GetObjectReference() ? " (base " + Name(link.REFR->GetObjectReference()) + ")" : "");
+                    const auto target = LinkTarget(*links, link);
+                    out += std::format("link {} -> {}{}\n", Name(link.keyword), Name(target),
+                        target && target->GetObjectReference() ? " (base " + Name(target->GetObjectReference()) + ")" : "");
                 }
             }
         }
@@ -1347,8 +1367,11 @@ namespace Bridge
                 if (workshopKeyword && actor->extraList) {
                     if (const auto links = actor->extraList->GetByType<RE::ExtraLinkedRef>()) {
                         for (const auto& link : links->linkedRefs) {
-                            if (link.keyword == workshopKeyword && link.REFR) {
-                                workshop = std::format(" workshop {:08X}", link.REFR->GetFormID());
+                            if (link.keyword != workshopKeyword) {
+                                continue;
+                            }
+                            if (const auto target = LinkTarget(*links, link)) {
+                                workshop = std::format(" workshop {:08X}", target->GetFormID());
                             }
                         }
                     }
